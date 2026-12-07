@@ -46,6 +46,8 @@
   <button id="carregar" style="background:#374957">
     📂 Carregar cidade
   </button>
+
+  <button id="entrar" class="secondary">🔑 Entrar como editor</button>
 </div>
 <div style="margin-top:12px; padding:10px; background:#eaf2f8; border-radius:8px;">
   <strong>🚸 CONTROLES ROTA VIVA</strong>
@@ -550,45 +552,114 @@ fileInput.addEventListener('change', async (event)=>{
   status.textContent=`${success} arquivo(s) carregado(s). Modelos detalhados adicionados à cidade.`;
   fileInput.value='';
 });
-// Salvamento local: os dados ficam neste navegador (IndexedDB).
-const DB_NAME='rota-viva-cidade3d', DB_STORE='projetos';
-function openSaveDB(){
-  return new Promise((resolve,reject)=>{
-    const request=indexedDB.open(DB_NAME,1);
-    request.onupgradeneeded=()=>request.result.createObjectStore(DB_STORE);
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-  });
+// ===================== CONFIGURAÇÃO DO SUPABASE =====================
+// Cole aqui a anon key (Supabase > Project Settings > API). Ela é pública por natureza;
+// quem protege os dados são as regras (policies) criadas no SQL Editor.
+// NUNCA coloque a service_role key aqui.
+const SUPABASE_URL = 'https://udkaayyneyilehgkdiqu.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_2Qlpem4Gt5RdMqb9MPuk0w__ZGZjq4T';
+const SESSION_KEY = 'rota-viva-sessao-editor';
+
+function getSession(){
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch { return null; }
 }
+function setSession(s){
+  if(!s){ localStorage.removeItem(SESSION_KEY); return; }
+  localStorage.setItem(SESSION_KEY, JSON.stringify({
+    access_token: s.access_token,
+    refresh_token: s.refresh_token,
+    expires_at: Date.now() + (s.expires_in || 3600) * 1000
+  }));
+}
+async function authRequest(grant, body){
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=${grant}`, {
+    method:'POST',
+    headers:{ apikey:SUPABASE_ANON_KEY, 'Content-Type':'application/json' },
+    body:JSON.stringify(body)
+  });
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error_description || j.msg || j.message || 'Falha no login');
+  setSession(j);
+  return getSession();
+}
+async function getValidToken(){
+  let s = getSession();
+  if(!s) return null;
+  if(Date.now() > s.expires_at - 60000){
+    try { s = await authRequest('refresh_token', { refresh_token:s.refresh_token }); }
+    catch { setSession(null); updateEditorUI(); return null; }
+  }
+  return s.access_token;
+}
+function updateEditorUI(){
+  const btn = document.getElementById('entrar');
+  if(btn) btn.textContent = getSession() ? '🚪 Sair do modo editor' : '🔑 Entrar como editor';
+}
+
+// ===================== SALVAR NA NUVEM =====================
+// A cidade fica salva no Supabase: todo mundo que abrir o site vê a mesma versão.
 async function saveCity(){
-  const db=await openSaveDB();
-  const data={
-    assets:[...savedAssets.entries()].map(([id,a])=>({id,name:a.name,kind:a.kind,buffer:a.buffer})),
+  const token = await getValidToken();
+  if(!token){ status.textContent='Entre como editor para salvar a cidade.'; return; }
+  const auth = { apikey:SUPABASE_ANON_KEY, Authorization:`Bearer ${token}` };
+
+  // 1) Envia para o Storage os modelos .glb que ainda não estão lá
+  for(const [id,a] of savedAssets){
+    if(a.url || !a.buffer) continue;
+    if(/\.gltf$/i.test(a.name)) continue; // .gltf depende de arquivos externos; use .glb
+    const path = `${String(id).replace(/[^a-zA-Z0-9-]/g,'')}.glb`;
+    status.textContent = `Enviando modelo ${a.name}...`;
+    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/modelos/${path}`, {
+      method:'POST',
+      headers:{ ...auth, 'Content-Type':'model/gltf-binary', 'x-upsert':'true' },
+      body:a.buffer
+    });
+    if(!r.ok) throw new Error('Falha ao enviar modelo: ' + await r.text());
+    a.url = `${SUPABASE_URL}/storage/v1/object/public/modelos/${path}`;
+  }
+
+  // 2) Grava a posição, rotação e tamanho de cada objeto no banco
+  const data = {
+    assets:[...savedAssets.entries()].map(([id,a])=>({id,name:a.name,kind:a.kind,url:a.url||null})),
     models:editableObjects.filter(obj=>obj.visible).map(obj=>({type:obj.userData.editType==='placeholder'?'placeholder':'imported',baseIndex:obj.userData.baseIndex,duplicate:duplicatedPlaceholders.includes(obj),assetId:obj.userData.assetId,position:obj.position.toArray(),rotation:obj.rotation.toArray(),scale:obj.scale.toArray()})),
     savedAt:new Date().toISOString()
   };
-  await new Promise((resolve,reject)=>{
-    const tx=db.transaction(DB_STORE,'readwrite');
-    tx.objectStore(DB_STORE).put(data,'cidade');
-    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+  status.textContent = 'Gravando cidade...';
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/cidade?on_conflict=id`, {
+    method:'POST',
+    headers:{ ...auth, 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=minimal' },
+    body:JSON.stringify({ id:1, dados:data, updated_at:new Date().toISOString() })
   });
-  db.close();
-  status.textContent='Cidade salva neste navegador! Use “Carregar cidade” quando voltar.';
+  if(!r.ok) throw new Error('Falha ao gravar a cidade: ' + await r.text());
+  status.textContent='Cidade salva! Todo mundo que abrir o site vai ver esta versão.';
 }
+
+// ===================== CARREGAR DA NUVEM =====================
 async function loadCity(){
-  const db=await openSaveDB();
-  const data=await new Promise((resolve,reject)=>{
-    const tx=db.transaction(DB_STORE,'readonly'),req=tx.objectStore(DB_STORE).get('cidade');
-    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/cidade?id=eq.1&select=dados`, {
+    headers:{ apikey:SUPABASE_ANON_KEY }
   });
-  db.close();
-  if(!data){status.textContent='Ainda não existe uma cidade salva neste navegador.';return;}
+  if(!r.ok) throw new Error(await r.text());
+  const rows = await r.json();
+  const data = rows[0]?.dados;
+  if(!data){status.textContent='Ainda não existe uma cidade salva.';return;}
+
   for(const obj of importedModels) scene.remove(obj);
   for(const obj of duplicatedPlaceholders) scene.remove(obj);
   importedModels.length=0;duplicatedPlaceholders.length=0;loadedCars.length=0;loadedPeople.length=0;savedAssets.clear();
   for(const obj of placeholderBuildings) obj.visible=false;
   editableObjects.length=0;
-  for(const a of data.assets||[]) savedAssets.set(a.id,a);
+
+  for(const a of data.assets||[]){
+    if(!a.url) continue;
+    try{
+      status.textContent = `Baixando modelo ${a.name}...`;
+      const resp = await fetch(a.url);
+      if(!resp.ok) throw new Error(resp.status);
+      savedAssets.set(a.id, { ...a, buffer: await resp.arrayBuffer() });
+    }catch(err){ console.error('Não foi possível baixar o modelo', a.name, err); }
+  }
+
   let restored=0;
   for(const record of data.models||[]){
     try{
@@ -601,11 +672,7 @@ async function loadCity(){
         obj.userData.editType='placeholder';obj.userData.baseIndex=record.baseIndex;
       } else {
         const asset=savedAssets.get(record.assetId);
-        if(!asset) continue;
-        if(/\.gltf$/i.test(asset.name)){
-          status.textContent='Este projeto contém .gltf com arquivos externos. Prefira .glb para salvar e restaurar os modelos.';
-          continue;
-        }
+        if(!asset || !asset.buffer) continue;
         const gltf=await loader.parseAsync(asset.buffer,'');
         obj=gltf.scene;obj.userData.assetId=record.assetId;obj.userData.kind=asset.kind;
         obj.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=false;o.frustumCulled=true;}});
@@ -620,20 +687,40 @@ async function loadCity(){
   editor.detach();objetoSelecionado=null;
   status.textContent=`Cidade carregada: ${restored} modelo(s) restaurado(s).`;
 }
+
 document.getElementById('salvar').addEventListener('click',async()=>{
   try{status.textContent='Salvando cidade...';await saveCity();}
-  catch(err){console.error(err);status.textContent='Não foi possível salvar. Tente abrir a maquete em um servidor local e confira se o navegador permite armazenamento.';}
+  catch(err){console.error(err);status.textContent='Não foi possível salvar: '+err.message;}
 });
 document.getElementById('carregar').addEventListener('click',async()=>{
   try{status.textContent='Carregando cidade...';await loadCity();}
-  catch(err){console.error(err);status.textContent='Não foi possível carregar o salvamento deste navegador.';}
+  catch(err){console.error(err);status.textContent='Não foi possível carregar a cidade salva.';}
 });
+document.getElementById('entrar').addEventListener('click',async()=>{
+  if(getSession()){
+    setSession(null); updateEditorUI();
+    status.textContent='Você saiu do modo editor.';
+    return;
+  }
+  const email = prompt('E-mail do editor');
+  if(!email) return;
+  const password = prompt('Senha');
+  if(!password) return;
+  try{
+    await authRequest('password', { email, password });
+    status.textContent='Modo editor ativo. Agora você pode salvar a cidade.';
+  }catch(err){
+    status.textContent='Login falhou: '+err.message;
+  }
+  updateEditorUI();
+});
+updateEditorUI();
 
 
 // Restaura automaticamente os modelos salvos neste navegador ao abrir a maquete.
 (async function autoLoadSavedCity(){
   try {
-    status.textContent = 'Verificando modelos salvos...';
+    status.textContent = 'Carregando a cidade...';
     await loadCity();
   } catch (err) {
     console.error('Falha ao restaurar a cidade automaticamente:', err);
