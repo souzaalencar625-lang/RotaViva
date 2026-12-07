@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cidade 3D — Rotas Escolares Seguras</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;overflow:hidden;font-family:Arial,sans-serif;background:#9bbbd0}
+  canvas{display:block}
+  #painel{position:fixed;z-index:5;top:12px;left:12px;width:min(370px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow-y:auto;padding:14px;background:#fffffff0;border-radius:12px;box-shadow:0 5px 24px #0003;color:#17212b}
+  #painel h1{font-size:18px;margin:0 0 6px}
+  #painel p{font-size:13px;line-height:1.4;margin:5px 0 10px}
+  button,.upload{border:0;border-radius:8px;padding:10px 12px;background:#145da0;color:white;font-weight:700;cursor:pointer;font-size:13px}
+  button.secondary{background:#374957}
+  button:hover,.upload:hover{filter:brightness(1.08)}
+  .linha{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}
+  #status{font-size:12px;color:#354657;margin-top:8px}
+  #dica{position:fixed;z-index:4;bottom:14px;left:50%;transform:translateX(-50%);background:#111c;color:white;padding:9px 13px;border-radius:9px;font-size:12px;text-align:center;max-width:calc(100vw - 24px)}
+  #fileInput{display:none}
+  #crosshair{position:fixed;display:none;z-index:3;left:50%;top:50%;width:5px;height:5px;border-radius:50%;background:white;box-shadow:0 0 2px #000}
+</style>
+</head>
+<body>
+<div id="painel">
+  <h1>🏫 Cidade 3D — Rota Viva</h1>
+  <p>Simulação urbana 3D em desenvolvimento. Para aparência fotográfica, importe modelos GLB/GLTF detalhados e materiais PBR de alta qualidade.</p>
+  <div class="linha">
+    <button id="aerea">Vista aérea</button>
+    <button id="andar" class="secondary">Caminhar</button>
+  <button id="mover">↔ Mover</button>
+  <button id="girar" class="secondary">⟳ Girar</button>
+  <button id="escala" class="secondary">↗ Tamanho</button>
+  <button id="duplicar" class="secondary">⧉ Duplicar</button>
+  <button id="excluir" class="secondary">🗑 Excluir</button></div>
+  <div class="linha">
+    <label class="upload" for="fileInput">＋ Adicionar modelos 3D (.glb/.gltf)</label>
+    <input id="fileInput" type="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg" multiple>
+  </div>
+  <p><b>Como nomear os arquivos:</b> inclua escola, casa, predio, carro, arvore ou pessoa no nome. Ex.: <i>escola.glb</i>, <i>casa.glb</i>, <i>carro.glb</i>.</p>
+  <div class="linha">
+  <button id="salvar" style="background:#16834a">
+    💾 Salvar cidade
+  </button>
+
+  <button id="carregar" style="background:#374957">
+    📂 Carregar cidade
+  </button>
+</div>
+<div style="margin-top:12px; padding:10px; background:#eaf2f8; border-radius:8px;">
+  <strong>🚸 CONTROLES ROTA VIVA</strong>
+
+  <div class="linha">
+    <button id="btnLuzes">💡 Calçadas inteligentes</button>
+    <button id="btnApoio" class="secondary">🛟 Pontos de apoio</button>
+    <button id="btnRadar" class="secondary">📡 Radar de perigos</button>
+    <button id="btnChegada" class="secondary">🎫 Confirmar chegada</button>
+  </div>
+
+  <div id="painelRota" style="display:none; margin-top:8px; padding:10px; background:white; border-radius:8px; font-size:13px;"></div>
+</div>
+<div id="status">Nenhum modelo externo carregado. A cidade-base já está pronta para testar.</div>
+</div>
+<div id="crosshair"></div>
+<div id="dica">Vista aérea: arraste para girar e use a rodinha para zoom. Clique em “Caminhar” para explorar.</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9aa7ad);
+scene.fog = new THREE.Fog(0x9aa7ad, 150, 420);
+
+const camera = new THREE.PerspectiveCamera(72, innerWidth/innerHeight, 0.1, 600);
+camera.position.set(65, 65, 78);
+
+// Configuração equilibrada: menos pixels e sombras mais leves ajudam em PCs modestos.
+const renderer = new THREE.WebGLRenderer({antialias:false, powerPreference:'high-performance'});
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.35));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.88;
+document.body.appendChild(renderer.domElement);
+
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.target.set(0,0,0);
+orbit.enableDamping = true;
+orbit.maxPolarAngle = Math.PI/2.02;
+orbit.minDistance = 12;
+orbit.maxDistance = 180;
+// Editor de objetos 3D
+const editor = new TransformControls(camera, renderer.domElement);
+scene.add(editor.getHelper());
+
+let objetoSelecionado = null;
+
+editor.addEventListener('dragging-changed', (event) => {
+  orbit.enabled = !event.value;
+});
+
+document.getElementById('mover').onclick = () => {
+  editor.setMode('translate');
+};
+
+document.getElementById('girar').onclick = () => {
+  editor.setMode('rotate');
+};
+
+document.getElementById('escala').onclick = () => {
+  editor.setMode('scale');
+};
+
+document.getElementById('excluir').onclick = () => {
+  if (!objetoSelecionado) { status.textContent='Selecione uma construção ou modelo antes de excluir.'; return; }
+  const obj=objetoSelecionado;
+  scene.remove(obj);
+  for (const list of [editableObjects, importedModels]) { const i=list.indexOf(obj); if(i>=0) list.splice(i,1); }
+  const di=duplicatedPlaceholders.indexOf(obj); if(di>=0) duplicatedPlaceholders.splice(di,1);
+  for (let i=loadedCars.length-1;i>=0;i--) if(loadedCars[i].obj===obj) loadedCars.splice(i,1);
+  for (let i=loadedPeople.length-1;i>=0;i--) if(loadedPeople[i]===obj) loadedPeople.splice(i,1);
+  editor.detach();objetoSelecionado=null;status.textContent='Objeto excluído. Clique em Salvar cidade para guardar a alteração.';
+};
+
+document.getElementById('duplicar').onclick = () => {
+  if (!objetoSelecionado) { status.textContent='Selecione um objeto antes de duplicar.'; return; }
+  const original=objetoSelecionado;
+  const clone=original.clone(true);
+  clone.position.copy(original.position);clone.position.x+=3;
+  clone.rotation.copy(original.rotation);clone.scale.copy(original.scale);
+  clone.userData={...original.userData};
+  if(original.userData.editType==='placeholder'){
+    clone.userData.editType='placeholder';clone.userData.baseIndex=original.userData.baseIndex;
+    scene.add(clone);duplicatedPlaceholders.push(clone);
+  } else {
+    scene.add(clone);importedModels.push(clone);
+    const kind=clone.userData.kind;
+    if(kind==='carro') loadedCars.push({obj:clone,speed:0.13});
+    if(kind==='pessoa') loadedPeople.push(clone);
+  }
+  editableObjects.push(clone);objetoSelecionado=clone;editor.attach(clone);
+  status.textContent='Objeto duplicado. A cópia foi deslocada um pouco para o lado.';
+};
+const firstPerson = new PointerLockControls(camera, renderer.domElement);
+const hemi = new THREE.HemisphereLight(0xe8f1f5, 0x62594d, 1.45);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff0d8, 2.35);
+sun.position.set(-45,65,35);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.bias = -0.00015;
+sun.shadow.normalBias = 0.025;
+sun.shadow.camera.left = -100; sun.shadow.camera.right = 100;
+sun.shadow.camera.top = 100; sun.shadow.camera.bottom = -100;
+scene.add(sun);
+
+const mat = (color, roughness=0.9) => new THREE.MeshStandardMaterial({color, roughness});
+
+// Texturas procedurais de alta qualidade, criadas localmente (sem downloads externos).
+function makeSurfaceTexture(base, fleck, count=2200, size=512, mode='grain') {
+  const canvas=document.createElement('canvas'); canvas.width=canvas.height=size;
+  const c=canvas.getContext('2d'); c.fillStyle=base; c.fillRect(0,0,size,size);
+  for(let i=0;i<count;i++){
+    const x=Math.random()*size, y=Math.random()*size;
+    c.globalAlpha=0.035+Math.random()*0.17; c.fillStyle=fleck;
+    if(mode==='grain') c.fillRect(x,y,Math.random()*3+.4,Math.random()*2+.4);
+    else if(mode==='streak') { c.lineWidth=Math.random()*1.8+.3; c.beginPath(); c.moveTo(x,y); c.lineTo(x+(Math.random()-.5)*3,y+Math.random()*15+2); c.strokeStyle=fleck; c.stroke(); }
+    else { c.beginPath(); c.arc(x,y,Math.random()*2.2+.3,0,Math.PI*2); c.fill(); }
+  }
+  // subtle broad tonal variation prevents the surfaces looking flat
+  for(let i=0;i<28;i++){
+    const x=Math.random()*size,y=Math.random()*size,r=20+Math.random()*75;
+    const g=c.createRadialGradient(x,y,1,x,y,r);g.addColorStop(0,'rgba(255,255,255,.045)');g.addColorStop(1,'rgba(0,0,0,0)');
+    c.fillStyle=g;c.fillRect(x-r,y-r,r*2,r*2);
+  }
+  c.globalAlpha=1;
+  const tex=new THREE.CanvasTexture(canvas); tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
+  tex.colorSpace=THREE.SRGBColorSpace; tex.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+const asphaltTexture=makeSurfaceTexture('#292d30','#aeb3b3',5200,512,'grain'); asphaltTexture.repeat.set(24,2);
+const grassTexture=makeSurfaceTexture('#405d37','#b2a66a',7000,512,'streak'); grassTexture.repeat.set(24,24);
+const concreteTexture=makeSurfaceTexture('#aaa9a2','#f1eee5',3600,512,'grain'); concreteTexture.repeat.set(12,12);
+asphaltTexture.anisotropy=Math.min(12,renderer.capabilities.getMaxAnisotropy());
+grassTexture.anisotropy=Math.min(12,renderer.capabilities.getMaxAnisotropy());
+concreteTexture.anisotropy=Math.min(12,renderer.capabilities.getMaxAnisotropy());
+const wallTexture=makeSurfaceTexture('#c9c1b2','#ffffff',2300,512,'grain'); wallTexture.repeat.set(2.5,2.5);
+const roofTexture=makeSurfaceTexture('#51463d','#c8b7a0',3000,512,'streak'); roofTexture.repeat.set(4,4);
+const brickTexture=makeSurfaceTexture('#875b49','#d8a18a',2400,512,'grain'); brickTexture.repeat.set(3,2);
+const barkTexture=makeSurfaceTexture('#59402d','#c19a69',2600,512,'streak'); barkTexture.repeat.set(1,3);
+const leafTexture=makeSurfaceTexture('#315c32','#9ab56a',3800,512,'grain'); leafTexture.repeat.set(2,2);
+const groundMat = new THREE.MeshStandardMaterial({map:grassTexture, color:0xffffff, roughness:1});
+const asphaltMat = new THREE.MeshStandardMaterial({map:asphaltTexture, color:0xffffff, roughness:0.96});
+const sidewalkMat = new THREE.MeshStandardMaterial({map:concreteTexture, color:0xffffff, roughness:0.92});
+const lineMat = mat(0xe8e0bf);
+const grass = new THREE.Mesh(new THREE.PlaneGeometry(220,220), groundMat);
+grass.rotation.x=-Math.PI/2; grass.position.y=-0.08; grass.receiveShadow=true; scene.add(grass);
+
+function slab(w,h,d,x,y,z,material){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),material);
+  m.position.set(x,y,z);
+  m.castShadow = false; m.receiveShadow = true;
+  scene.add(m); return m;
+}
+
+// Urban street layout: central avenue + cross streets
+slab(220,.16,15,0,0,0,asphaltMat);
+slab(15,.16,220,0,.01,0,asphaltMat);
+for(let z=-90;z<=90;z+=45) if(Math.abs(z)>1) slab(220,.15,10,0,.015,z,asphaltMat);
+for(let x=-90;x<=90;x+=45) if(Math.abs(x)>1) slab(10,.15,220,x,.015,0,asphaltMat);
+
+// Sidewalk strips and lane markings
+for(const side of [-1,1]){
+  slab(220,.22,2,0,.12,side*9,sidewalkMat);
+  slab(2,.22,220,side*9,.12,0,sidewalkMat);
+}
+for(let x=-100;x<105;x+=9) slab(4,.025,.16,x,.105,0,lineMat);
+for(let z=-100;z<105;z+=9) slab(.16,.025,4,0,.11,z,lineMat);
+
+// Crosswalks around central intersection
+for(let i=-5;i<=5;i+=1.5){
+  slab(.85,.035,4.2,i,.12,-10.2,lineMat);
+  slab(.85,.035,4.2,i,.12,10.2,lineMat);
+  slab(4.2,.035,.85,-10.2,.12,i,lineMat);
+  slab(4.2,.035,.85,10.2,.12,i,lineMat);
+}
+
+// Detalhes viários: guias, bordas de pista e vagas demarcadas.
+const curbMat = mat(0x777a78, 0.95);
+const roadEdgeMat = mat(0xc9c5b6, 0.82);
+for (const side of [-1, 1]) {
+  slab(220, .28, .22, 0, .22, side * 10.15, curbMat);
+  slab(.22, .28, 220, side * 10.15, .22, 0, curbMat);
+  slab(220, .025, .12, 0, .115, side * 7.35, roadEdgeMat);
+  slab(.12, .025, 220, side * 7.35, .115, 0, roadEdgeMat);
+}
+// Vagas de estacionamento simples nas ruas transversais.
+const parkingMat = mat(0xd8d3c4, 0.9);
+for (const z of [-45, 45]) {
+  for (let x = -82; x <= 82; x += 6) {
+    if (Math.abs(x) > 14) slab(.10, .025, 2.35, x, .115, z - 3.0, parkingMat);
+  }
+}
+
+// ROTA VIVA: LEDs embutidos nas calçadas inteligentes
+const smartSidewalkLights = [];
+let smartLightsEnabled = false;
+
+function createSmartSidewalkLED(x, z, alongX){
+  const ledMaterial = new THREE.MeshStandardMaterial({
+    color: 0x9cecff,
+    emissive: 0x00aaff,
+    emissiveIntensity: 0.025,
+    roughness: 0.35,
+    metalness: 0.15
+  });
+
+  const geometry = alongX
+    ? new THREE.BoxGeometry(2.4, 0.035, 0.16)
+    : new THREE.BoxGeometry(0.16, 0.035, 2.4);
+
+  const led = new THREE.Mesh(geometry, ledMaterial);
+  led.position.set(x, 0.25, z);
+  led.userData.baseIntensity = 0.025;
+  scene.add(led);
+  smartSidewalkLights.push(led);
+}
+
+// LEDs nas calçadas paralelas às ruas principais.
+// A área central fica livre para não cobrir as faixas de pedestres.
+for(const side of [-1, 1]){
+  for(let p = -100; p <= 100; p += 10){
+    if(Math.abs(p) > 13){
+      createSmartSidewalkLED(p, side * 9, true);
+      createSmartSidewalkLED(side * 9, p, false);
+    }
+  }
+}
+
+// Central school lot and simple placeholder buildings (replace with GLB uploads)
+const placeholderBuildings=[];
+const editableObjects=[];
+const duplicatedPlaceholders=[];
+function placeholderBuilding(x,z,w,h,d,color,kind='building'){
+  const g=new THREE.Group();
+  const isHouse=kind==='casa';
+  const facadeMap=isHouse?brickTexture:wallTexture;
+  const bodyMaterial=new THREE.MeshStandardMaterial({map:facadeMap, color, roughness:0.94});
+  const body=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),bodyMaterial);
+  body.position.y=h/2; body.castShadow=true; body.receiveShadow=true; g.add(body);
+  const roofMat=new THREE.MeshStandardMaterial({map:roofTexture,color:0xffffff,roughness:0.97});
+  if(isHouse){
+    // Telhado de duas águas, mais próximo de uma construção residencial real.
+    const roof=new THREE.Mesh(new THREE.ConeGeometry(Math.hypot(w,d)*.56,Math.max(2,w*.22),4),roofMat);
+    roof.rotation.y=Math.PI/4; roof.position.y=h+Math.max(1,w*.11); roof.scale.z=d/w; roof.castShadow=true;g.add(roof);
+  } else {
+    const roof=new THREE.Mesh(new THREE.BoxGeometry(w+.45,.35,d+.45),roofMat);
+    roof.position.y=h+.15; roof.castShadow=true; g.add(roof);
+    // Platibanda e pequenos volumes técnicos no topo dos prédios.
+    if(h>10){
+      const cap=new THREE.Mesh(new THREE.BoxGeometry(w*.34,1.1,d*.32),bodyMaterial);cap.position.set(w*.2,h+.85,-d*.12);cap.castShadow=true;g.add(cap);
+      const ledge=new THREE.Mesh(new THREE.BoxGeometry(w+.65,.22,d+.65),mat(0x77736b));ledge.position.y=h-.12;g.add(ledge);
+    }
+  }
+  const glass=new THREE.MeshPhysicalMaterial({color:0x557887,metalness:.28,roughness:.18,clearcoat:.8,clearcoatRoughness:.12});
+  const frame=mat(0xddd8cc,.75);
+  const floors=Math.max(1,Math.floor((h-1.2)/2.35));
+  for(let side=0;side<4;side++){
+    const horizontal=side%2===0, span=horizontal?w:d, depth=horizontal?d:w;
+    for(let y=1.25;y<h-0.4;y+=Math.max(2.2,h/floors)){
+      for(let u=-span/2+1.1;u<span/2-.5;u+=Math.max(2.1,Math.min(3.1,w/5))){
+        const win=new THREE.Mesh(new THREE.BoxGeometry(horizontal?1.05:.08,1.15,horizontal?.08:1.05),glass);
+        const px=horizontal?u:(side===1?depth/2+.055:-depth/2-.055);
+        const pz=horizontal?(side===0?depth/2+.055:-depth/2-.055):u;
+        win.position.set(px,y,pz);g.add(win);
+        const sill=new THREE.Mesh(new THREE.BoxGeometry(horizontal?1.18:.16,.09,horizontal?.16:1.18),frame);
+        sill.position.set(px,y-.62,pz);g.add(sill);
+      }
+    }
+  }
+  // Pequenas sacadas nos edifícios mais altos para quebrar fachadas excessivamente lisas.
+  if (!isHouse && h >= 12) {
+    const balconyMat = new THREE.MeshStandardMaterial({ color: 0x8b918f, roughness: 0.78, metalness: 0.12 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x424b50, roughness: 0.48, metalness: 0.62 });
+    for (let level = 1; level < floors; level += 2) {
+      const balcony = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.0, w * .24), .12, .62), balconyMat);
+      balcony.position.set(-w * .22, 1.25 + level * 2.35, d / 2 + .28);
+      balcony.castShadow = true; g.add(balcony);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.0, w * .24), .48, .055), railMat);
+      rail.position.set(-w * .22, 1.55 + level * 2.35, d / 2 + .56);
+      g.add(rail);
+    }
+  }
+
+  // Entrada, moldura e marquise frontal.
+  const door=new THREE.Mesh(new THREE.BoxGeometry(1.25,2.25,.12),mat(0x594638));door.position.set(0,1.125,d/2+.08);g.add(door);
+  const awning=new THREE.Mesh(new THREE.BoxGeometry(Math.min(w*.7,7),.18,1.15),mat(0x5b6670));awning.position.set(0,2.35,d/2+.48);g.add(awning);
+  g.position.set(x,0,z);g.userData.kind=kind;g.userData.editType='placeholder';g.userData.baseIndex=placeholderBuildings.length;scene.add(g);placeholderBuildings.push(g);editableObjects.push(g);return g;
+}
+placeholderBuilding(0,23,24,8,18,0xe7e2d5,'escola');
+placeholderBuilding(-28,-22,12,12,12,0xb9b8b2);
+placeholderBuilding(28,-25,12,17,12,0xd2c6b4);
+placeholderBuilding(-30,25,10,7,10,0xd9c4a8,'casa');
+placeholderBuilding(30,25,10,7,10,0xd9c4a8,'casa');
+placeholderBuilding(-65,-25,14,20,14,0xb8c1c8);
+placeholderBuilding(65,-25,14,15,14,0xc8b9a9);
+placeholderBuilding(-65,28,12,8,12,0xd9c4a8,'casa');
+placeholderBuilding(65,28,12,8,12,0xd9c4a8,'casa');
+
+// A small school sign and pedestrian-safe plaza
+slab(12,.2,8,0,.08,11,sidewalkMat);
+slab(9,1.1,.3,0,7.5,13,mat(0xf4f2eb));
+const signText = document.createElement('canvas');
+signText.width=512; signText.height=128;
+const ctx=signText.getContext('2d');
+ctx.fillStyle='#f7f7f4';ctx.fillRect(0,0,512,128);
+ctx.fillStyle='#183b60';ctx.font='bold 54px Arial';ctx.textAlign='center';ctx.fillText('ESCOLA',256,82);
+const signTexture=new THREE.CanvasTexture(signText);
+const signBoard=new THREE.Mesh(new THREE.PlaneGeometry(8.8,2.1),new THREE.MeshBasicMaterial({map:signTexture}));
+signBoard.position.set(0,7.5,12.82);scene.add(signBoard);
+
+// Árvores com troncos texturizados, galhos e copas orgânicas em volumes irregulares.
+const treePositions=[];
+for(let z=-80;z<=80;z+=20){ if(Math.abs(z)>12){treePositions.push([-11,z],[11,z]);} }
+for(let x=-80;x<=80;x+=20){ if(Math.abs(x)>12){treePositions.push([x,-11],[x,11]);} }
+const barkMat=new THREE.MeshStandardMaterial({map:barkTexture,color:0xffffff,roughness:1});
+const foliageMats=[0x315b32,0x3d713b,0x527f43,0x668c4b].map(c=>new THREE.MeshStandardMaterial({map:leafTexture,color:c,roughness:1}));
+function makeRealisticTree(x,z,index){
+  const t=new THREE.Group();
+  const height=5.2+(index%4)*.42, crownRadius=2.2+(index%3)*.22;
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.18,.42,height*.57,9,4),barkMat);
+  trunk.position.y=height*.285;trunk.castShadow=true;trunk.receiveShadow=true;t.add(trunk);
+  // Galhos inclinados visíveis sob a copa.
+  for(let b=0;b<4;b++){
+    const angle=b*Math.PI/2+(index%5)*.31;
+    const branch=new THREE.Mesh(new THREE.CylinderGeometry(.055,.13,2.05,7),barkMat);
+    branch.position.set(Math.cos(angle)*.82,height*.48,Math.sin(angle)*.82);
+    branch.rotation.z=Math.cos(angle)*-.62;branch.rotation.x=Math.sin(angle)*.62;branch.castShadow=true;t.add(branch);
+  }
+  // Vários volumes sobrepostos criam uma silhueta de copa natural, não uma esfera perfeita.
+  const clusters=10;
+  for(let k=0;k<clusters;k++){
+    const a=k*2.399+(index%7)*.17;
+    const ring=(k%3)/3;
+    const radius=crownRadius*(.45+ring*.42);
+    const size=.95+(k%4)*.16;
+    const crown=new THREE.Mesh(new THREE.IcosahedronGeometry(size,1),foliageMats[(k+index)%foliageMats.length]);
+    crown.position.set(Math.cos(a)*radius,height*.68+(k%4)*.42,Math.sin(a)*radius);
+    crown.scale.set(1+(k%2)*.18,.85+(k%3)*.12,1+(k%4)*.08);
+    crown.rotation.set((k%3)*.18,a*.3,(k%4)*.13);crown.castShadow=true;crown.receiveShadow=true;t.add(crown);
+  }
+  t.position.set(x,0,z);t.rotation.y=(index*1.71)%Math.PI;scene.add(t);
+}
+treePositions.forEach(([x,z],i)=>makeRealisticTree(x,z,i));
+
+// Iluminação urbana decorativa: postes leves com luminárias emissivas.
+const lampPoleMat = new THREE.MeshStandardMaterial({ color: 0x343b40, metalness: 0.68, roughness: 0.42 });
+const lampGlowMat = new THREE.MeshStandardMaterial({
+  color: 0xffedc2, emissive: 0xffc86b, emissiveIntensity: 0.65,
+  roughness: 0.35, metalness: 0.05
+});
+function createStreetLamp(x, z, rotation = 0) {
+  const lamp = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.09, .14, 5.2, 8), lampPoleMat);
+  pole.position.y = 2.6; pole.castShadow = true; lamp.add(pole);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(1.25, .09, .09), lampPoleMat);
+  arm.position.set(.55, 5.05, 0); lamp.add(arm);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(.72, .16, .42), lampPoleMat);
+  head.position.set(1.12, 4.98, 0); lamp.add(head);
+  const bulb = new THREE.Mesh(new THREE.BoxGeometry(.52, .035, .27), lampGlowMat);
+  bulb.position.set(1.12, 4.88, 0); lamp.add(bulb);
+  lamp.position.set(x, .12, z); lamp.rotation.y = rotation;
+  scene.add(lamp);
+}
+for (const z of [-82, -42, 42, 82]) {
+  createStreetLamp(-12.4, z, 0);
+  createStreetLamp(12.4, z, Math.PI);
+}
+for (const x of [-82, -42, 42, 82]) {
+  createStreetLamp(x, -12.4, Math.PI / 2);
+  createStreetLamp(x, 12.4, -Math.PI / 2);
+}
+
+// GLB model upload: models are classified by filename and placed in the scene.
+const loader = new GLTFLoader();
+const fileInput=document.getElementById('fileInput');
+const status=document.getElementById('status');
+const loadedCars=[];
+const loadedPeople=[];
+const importedModels = [];
+const savedAssets = new Map();
+const placedCounts={escola:0,casa:0,predio:0,carro:0,arvore:0,pessoa:0,outro:0};
+const placements={  escola: [[0,0,23]],
+
+  casa: [
+    [-30,0,25], [-65,0,25], [30,0,25], [65,0,25],
+    [-30,0,65], [-65,0,65], [30,0,65], [65,0,65],
+    [-30,0,-25], [-65,0,-25], [30,0,-25], [65,0,-25],
+    [-30,0,-65], [-65,0,-65], [30,0,-65], [65,0,-65]
+  ],
+
+  predio: [
+    [-25,0,-25], [25,0,-25],
+    [-25,0,-65], [25,0,-65],
+    [-75,0,-25], [75,0,-25]
+  ],
+
+  carro: [[-5,0,3],[5,0,-3]],
+
+  arvore: treePositions.map(([x,z]) => [x,0,z]),
+
+  pessoa: [[-5,0,13],[5,0,13],[-12,0,5],[12,0,5]],
+
+  outro: [[-30,0,-65],[30,0,-65]]
+};
+const targetHeight={escola:9,casa:7,predio:16,carro:1.7,arvore:7,pessoa:1.7,outro:5};
+
+function detectKind(name){
+  const n=name.toLowerCase();
+  if(n.includes('escola')||n.includes('school')) return 'escola';
+  if(n.includes('casa')||n.includes('house')||n.includes('villa')) return 'casa';
+  if(n.includes('predio')||n.includes('prédio')||n.includes('building')||n.includes('apartment')||n.includes('office')) return 'predio';
+  if(n.includes('carro')||n.includes('car')||n.includes('vehicle')||n.includes('bus')||n.includes('van')) return 'carro';
+  if(n.includes('arvore')||n.includes('árvore')||n.includes('tree')||n.includes('oak')) return 'arvore';
+  if(n.includes('pessoa')||n.includes('person')||n.includes('character')||n.includes('human')) return 'pessoa';
+  return 'outro';
+}
+function cloneForScene(source){
+  // Clone the hierarchy; GLB materials and geometry can be shared safely.
+  return source.clone(true);
+}
+function fitModel(model,kind){
+  const box=new THREE.Box3().setFromObject(model);
+  const size=box.getSize(new THREE.Vector3());
+  const height=Math.max(size.y,0.001);
+  const scale=targetHeight[kind]/height;
+  model.scale.setScalar(scale);
+  const fitted=new THREE.Box3().setFromObject(model);
+  model.position.y -= fitted.min.y;
+  model.traverse(o=>{if(o.isMesh){
+    o.castShadow = true;
+    o.receiveShadow = false;
+    o.frustumCulled = true;
+    if(o.material){
+      const materials=Array.isArray(o.material)?o.material:[o.material];
+      for(const material of materials){
+        if(material.isMeshStandardMaterial || material.isMeshPhysicalMaterial){
+          material.roughness=Math.max(material.roughness ?? 0.7,0.45);
+          material.envMapIntensity=0.8;
+        }
+      }
+    }
+  }});
+}
+fileInput.addEventListener('change', async (event)=>{
+  const files=[...event.target.files].filter(f=>/\.(glb|gltf)$/i.test(f.name));
+  if(!files.length){status.textContent='Selecione arquivos .glb ou .gltf.';return;}
+  status.textContent='Carregando modelos...';
+  let success=0;
+  for(const file of files){
+    const url=URL.createObjectURL(file);
+    const assetId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())+'-'+Math.random());
+    let assetBuffer = null;
+    try{
+      assetBuffer = await file.arrayBuffer();
+      const gltf=await new Promise((resolve,reject)=>loader.load(url,resolve,undefined,reject));
+      const kind=detectKind(file.name);
+      savedAssets.set(assetId, { name:file.name, buffer:assetBuffer, kind });
+      const source=gltf.scene;
+      fitModel(source,kind);
+      const baseY=source.position.y;
+      const spots=placements[kind]||placements.outro;
+      if(kind==='carro'){
+        const obj=cloneForScene(source);obj.position.set(-50,baseY,3);obj.rotation.y=Math.PI/2;obj.userData.assetId=assetId;obj.userData.kind=kind;scene.add(obj);
+        loadedCars.push({obj,speed:0.13});importedModels.push(obj);editableObjects.push(obj);
+      }else{
+        const count=1;
+        for(let i=0;i<count;i++){
+          const obj=cloneForScene(source);
+          const spot=spots[(placedCounts[kind]+i)%spots.length]||[0,0,0];
+          obj.position.set(spot[0],baseY,spot[2]);
+          obj.userData.assetId=assetId;obj.userData.kind=kind;
+          if(kind==='pessoa') loadedPeople.push(obj);
+          scene.add(obj);
+          importedModels.push(obj);editableObjects.push(obj);
+        }
+        placedCounts[kind]+=count;
+      }
+      success++;
+    }catch(err){
+      console.error(err);
+      status.textContent=`Não consegui abrir ${file.name}. Para .gltf, selecione também os arquivos de textura/bin ou prefira .glb.`;
+    }finally{
+      URL.revokeObjectURL(url);
+    }
+  }
+  status.textContent=`${success} arquivo(s) carregado(s). Modelos detalhados adicionados à cidade.`;
+  fileInput.value='';
+});
+// Salvamento local: os dados ficam neste navegador (IndexedDB).
+const DB_NAME='rota-viva-cidade3d', DB_STORE='projetos';
+function openSaveDB(){
+  return new Promise((resolve,reject)=>{
+    const request=indexedDB.open(DB_NAME,1);
+    request.onupgradeneeded=()=>request.result.createObjectStore(DB_STORE);
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+  });
+}
+async function saveCity(){
+  const db=await openSaveDB();
+  const data={
+    assets:[...savedAssets.entries()].map(([id,a])=>({id,name:a.name,kind:a.kind,buffer:a.buffer})),
+    models:editableObjects.filter(obj=>obj.visible).map(obj=>({type:obj.userData.editType==='placeholder'?'placeholder':'imported',baseIndex:obj.userData.baseIndex,duplicate:duplicatedPlaceholders.includes(obj),assetId:obj.userData.assetId,position:obj.position.toArray(),rotation:obj.rotation.toArray(),scale:obj.scale.toArray()})),
+    savedAt:new Date().toISOString()
+  };
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction(DB_STORE,'readwrite');
+    tx.objectStore(DB_STORE).put(data,'cidade');
+    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+  });
+  db.close();
+  status.textContent='Cidade salva neste navegador! Use “Carregar cidade” quando voltar.';
+}
+async function loadCity(){
+  const db=await openSaveDB();
+  const data=await new Promise((resolve,reject)=>{
+    const tx=db.transaction(DB_STORE,'readonly'),req=tx.objectStore(DB_STORE).get('cidade');
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  });
+  db.close();
+  if(!data){status.textContent='Ainda não existe uma cidade salva neste navegador.';return;}
+  for(const obj of importedModels) scene.remove(obj);
+  for(const obj of duplicatedPlaceholders) scene.remove(obj);
+  importedModels.length=0;duplicatedPlaceholders.length=0;loadedCars.length=0;loadedPeople.length=0;savedAssets.clear();
+  for(const obj of placeholderBuildings) obj.visible=false;
+  editableObjects.length=0;
+  for(const a of data.assets||[]) savedAssets.set(a.id,a);
+  let restored=0;
+  for(const record of data.models||[]){
+    try{
+      let obj;
+      if(record.type==='placeholder'){
+        const base=placeholderBuildings[record.baseIndex];
+        if(!base) continue;
+        if(record.duplicate){obj=base.clone(true);obj.visible=true;scene.add(obj);duplicatedPlaceholders.push(obj);}
+        else {obj=base;obj.visible=true;}
+        obj.userData.editType='placeholder';obj.userData.baseIndex=record.baseIndex;
+      } else {
+        const asset=savedAssets.get(record.assetId);
+        if(!asset) continue;
+        if(/\.gltf$/i.test(asset.name)){
+          status.textContent='Este projeto contém .gltf com arquivos externos. Prefira .glb para salvar e restaurar os modelos.';
+          continue;
+        }
+        const gltf=await loader.parseAsync(asset.buffer,'');
+        obj=gltf.scene;obj.userData.assetId=record.assetId;obj.userData.kind=asset.kind;
+        obj.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=false;o.frustumCulled=true;}});
+        scene.add(obj);importedModels.push(obj);
+        if(asset.kind==='carro') loadedCars.push({obj,speed:0.13});
+        if(asset.kind==='pessoa') loadedPeople.push(obj);
+      }
+      obj.position.fromArray(record.position);obj.rotation.fromArray(record.rotation);obj.scale.fromArray(record.scale);
+      editableObjects.push(obj);restored++;
+    }catch(err){console.error(err);}
+  }
+  editor.detach();objetoSelecionado=null;
+  status.textContent=`Cidade carregada: ${restored} modelo(s) restaurado(s).`;
+}
+document.getElementById('salvar').addEventListener('click',async()=>{
+  try{status.textContent='Salvando cidade...';await saveCity();}
+  catch(err){console.error(err);status.textContent='Não foi possível salvar. Tente abrir a maquete em um servidor local e confira se o navegador permite armazenamento.';}
+});
+document.getElementById('carregar').addEventListener('click',async()=>{
+  try{status.textContent='Carregando cidade...';await loadCity();}
+  catch(err){console.error(err);status.textContent='Não foi possível carregar o salvamento deste navegador.';}
+});
+
+
+// Restaura automaticamente os modelos salvos neste navegador ao abrir a maquete.
+(async function autoLoadSavedCity(){
+  try {
+    status.textContent = 'Verificando modelos salvos...';
+    await loadCity();
+  } catch (err) {
+    console.error('Falha ao restaurar a cidade automaticamente:', err);
+    status.textContent = 'Não foi possível restaurar os modelos salvos. Use “Carregar cidade”.';
+  }
+})();
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+
+renderer.domElement.addEventListener('click', (event) => {
+  if (mode !== 'aerea') return;
+  if (editor.dragging) return;
+
+  const rect = renderer.domElement.getBoundingClientRect();
+
+  mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+  raycaster.setFromCamera(mouse, camera);
+
+  const hits = raycaster.intersectObjects(editableObjects, true);
+
+  if (hits.length > 0) {
+    let obj = hits[0].object;
+
+    while (obj.parent && !editableObjects.includes(obj)) {
+      obj = obj.parent;
+    }
+
+    objetoSelecionado = obj;
+    editor.attach(obj);
+    status.textContent = 'Objeto selecionado. Use Mover, Girar ou Tamanho para editar.';
+  } else {
+    editor.detach();
+    objetoSelecionado = null;
+  }
+});
+// Camera modes
+let mode='aerea';
+const crosshair=document.getElementById('crosshair');
+
+// Liga/desliga as calçadas inteligentes.
+document.getElementById('btnLuzes').addEventListener('click', () => {
+  smartLightsEnabled = !smartLightsEnabled;
+  const painelRota = document.getElementById('painelRota');
+  painelRota.style.display = 'block';
+  painelRota.textContent = smartLightsEnabled
+    ? '💡 Calçadas inteligentes ligadas! Entre em “Caminhar” e se aproxime das faixas azuis para ver o brilho aumentar.'
+    : 'Calçadas inteligentes desligadas.';
+  document.getElementById('btnLuzes').textContent = smartLightsEnabled
+    ? '💡 Desligar calçadas'
+    : '💡 Calçadas inteligentes';
+});
+
+// ROTA VIVA — Pontos de apoio, Radar de perigos e Confirmação segura.
+const supportLayer = new THREE.Group();
+const dangerLayer = new THREE.Group();
+scene.add(supportLayer, dangerLayer);
+supportLayer.visible = false;
+dangerLayer.visible = false;
+
+function makeLabel(text, background) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const c = canvas.getContext('2d');
+  c.fillStyle = background;
+  c.beginPath();
+  c.roundRect(8, 8, 496, 112, 24);
+  c.fill();
+  c.fillStyle = '#ffffff';
+  c.font = 'bold 38px Arial';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(text, 256, 66, 470);
+  const texture = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture, transparent: true, depthTest: false
+  }));
+  sprite.scale.set(10, 2.5, 1);
+  return sprite;
+}
+
+function createSupportPoint(x, z, title, detail, color = 0x16834a) {
+  const marker = new THREE.Group();
+  const pin = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.5, 1.4, 16),
+    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.22 })
+  );
+  pin.position.y = 0.8;
+  const top = new THREE.Mesh(
+    new THREE.SphereGeometry(0.48, 16, 12),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: color, emissiveIntensity: 0.3 })
+  );
+  top.position.y = 1.65;
+  const label = makeLabel('🛟 ' + title, '#126b43');
+  label.position.y = 4.1;
+  marker.add(pin, top, label);
+  marker.position.set(x, 0.2, z);
+  marker.userData.info = detail;
+  supportLayer.add(marker);
+}
+
+createSupportPoint(-22, 14, 'FARMÁCIA', 'Ponto de apoio demonstrativo: procurar um adulto responsável no estabelecimento.');
+createSupportPoint(22, 14, 'COMÉRCIO PARCEIRO', 'Ponto de apoio demonstrativo: local indicado para pedir ajuda.');
+createSupportPoint(-42, -14, 'PONTO DE APOIO', 'Local de referência da rota escolar para solicitar orientação.');
+
+function createDangerZone(x, z, width, depth, level, description) {
+  const color = level === 'alto' ? 0xe53935 : 0xffc107;
+  const area = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, depth),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false })
+  );
+  area.rotation.x = -Math.PI / 2;
+  area.position.set(x, 0.24, z);
+  area.renderOrder = 2;
+  dangerLayer.add(area);
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.2, 1.65, 32),
+    new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(x, 0.31, z);
+  dangerLayer.add(ring);
+
+  const label = makeLabel((level === 'alto' ? '⚠ RISCO ALTO' : '⚠ ATENÇÃO'), level === 'alto' ? '#b3261e' : '#9a6500');
+  label.position.set(x, 3.2, z);
+  dangerLayer.add(label);
+  ring.userData.info = description;
+}
+
+// Áreas fictícias para demonstração — não representam ocorrências reais.
+createDangerZone(-48, 0, 22, 8, 'alto', 'Trecho demonstrativo: atenção redobrada e necessidade de avaliação.');
+createDangerZone(43, 0, 18, 8, 'medio', 'Trecho demonstrativo: visibilidade reduzida. Avaliar melhorias.');
+createDangerZone(0, -48, 8, 20, 'medio', 'Trecho demonstrativo: ponto que precisa de atenção.');
+
+document.getElementById('btnApoio').addEventListener('click', () => {
+  supportLayer.visible = !supportLayer.visible;
+  const panel = document.getElementById('painelRota');
+  panel.style.display = 'block';
+  panel.innerHTML = supportLayer.visible
+    ? '<b>🛟 Pontos de apoio ativados</b><br>• Farmácia parceira<br>• Comércio parceiro<br>• Ponto de apoio<br><small>Locais ilustrativos da maquete. Na implantação real, devem ser confirmados com os estabelecimentos.</small>'
+    : 'Pontos de apoio ocultados.';
+  document.getElementById('btnApoio').textContent = supportLayer.visible ? '🛟 Ocultar pontos' : '🛟 Pontos de apoio';
+});
+
+document.getElementById('btnRadar').addEventListener('click', () => {
+  dangerLayer.visible = !dangerLayer.visible;
+  const panel = document.getElementById('painelRota');
+  panel.style.display = 'block';
+  panel.innerHTML = dangerLayer.visible
+    ? '<b>📡 Radar de perigos ativado</b><br><span style="color:#b3261e">■ Vermelho: risco alto (simulado)</span><br><span style="color:#9a6500">■ Amarelo: atenção (simulado)</span><br><small>As áreas são exemplos fictícios para apresentar o funcionamento. Não são alertas reais.</small>'
+    : 'Radar de perigos ocultado.';
+  document.getElementById('btnRadar').textContent = dangerLayer.visible ? '📡 Ocultar radar' : '📡 Radar de perigos';
+});
+
+let chegadaAutomaticaRegistrada = false;
+function registrarChegada(origem = 'manual') {
+  const panel = document.getElementById('painelRota');
+  panel.style.display = 'block';
+  const now = new Date();
+  const time = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const date = now.toLocaleDateString('pt-BR');
+  const automaticText = origem === 'automatica'
+    ? 'O estudante entrou na área da escola durante a caminhada.'
+    : 'Registro demonstrativo realizado pelo botão.';
+  panel.innerHTML = '<b style="color:#16834a">✓ Chegada confirmada (simulação)</b><br>' + automaticText + '<br>' + date + ' às ' + time + '.<br><small>Esta maquete não envia notificações nem acompanha estudantes de verdade.</small>';
+  document.getElementById('btnChegada').textContent = '✓ Chegada registrada';
+}
+document.getElementById('btnChegada').addEventListener('click', () => registrarChegada('manual'));
+
+let ultimoAvisoRadar = '';
+function ativarAutomacaoCaminhada(ativa) {
+  smartLightsEnabled = ativa;
+  supportLayer.visible = ativa;
+  dangerLayer.visible = ativa;
+  document.getElementById('btnLuzes').textContent = ativa ? '💡 Luzes automáticas ligadas' : '💡 Calçadas inteligentes';
+  document.getElementById('btnApoio').textContent = ativa ? '🛟 Pontos visíveis' : '🛟 Pontos de apoio';
+  document.getElementById('btnRadar').textContent = ativa ? '📡 Radar ativo' : '📡 Radar de perigos';
+  if (!ativa) {
+    chegadaAutomaticaRegistrada = false;
+    ultimoAvisoRadar = '';
+    document.getElementById('btnChegada').textContent = '🎫 Confirmar chegada';
+  }
+  const panel = document.getElementById('painelRota');
+  panel.style.display = 'block';
+  panel.innerHTML = ativa
+    ? '<b>🚸 ROTA VIVA ativado!</b><br>💡 Calçadas inteligentes ligadas.<br>🛟 Pontos de apoio exibidos.<br>📡 Radar de perigos em monitoramento.<br>🎫 A confirmação será simulada ao chegar perto da escola.'
+    : '<b>Modo automático encerrado.</b><br>Os recursos do ROTA VIVA foram desligados na vista aérea.';
+}
+
+const dica=document.getElementById('dica');
+document.getElementById('aerea').addEventListener('click',()=>{
+  if(firstPerson.isLocked) firstPerson.unlock();
+  mode='aerea';orbit.enabled=true;crosshair.style.display='none';
+  ativarAutomacaoCaminhada(false);
+  camera.position.set(65,65,78);orbit.target.set(0,0,0);orbit.update();
+  dica.textContent='Vista aérea: arraste para girar e use a rodinha para zoom.';
+});
+document.getElementById('andar').addEventListener('click',()=>{
+  mode='andar';orbit.enabled=false;
+  camera.position.set(0,1.68,4);
+  camera.lookAt(0,1.68,24);
+  ativarAutomacaoCaminhada(true);
+  firstPerson.lock();
+  dica.textContent='WASD para caminhar • mouse para olhar • Shift não altera a velocidade: movimento em ritmo natural.';
+});
+firstPerson.addEventListener('lock',()=>{crosshair.style.display='block';});
+firstPerson.addEventListener('unlock',()=>{crosshair.style.display='none';});
+
+const keys={};
+window.addEventListener('keydown',e=>{keys[e.code]=true;});
+window.addEventListener('keyup',e=>{keys[e.code]=false;});
+window.addEventListener('blur',()=>{for(const k in keys) keys[k]=false;});
+
+// Movimento em primeira pessoa com aceleração, desaceleração e balanço de passos sutis.
+const walkState={forward:0,side:0,bob:0,travel:0};
+const walkRaycaster=new THREE.Raycaster();
+const walkDirection=new THREE.Vector3();
+const walkOrigin=new THREE.Vector3();
+const walkForward=new THREE.Vector3();
+const walkRight=new THREE.Vector3();
+const walkDelta=new THREE.Vector3();
+const clock=new THREE.Clock();
+function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),0.05);
+  if(mode==='andar' && firstPerson.isLocked){
+    const forwardInput=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0);
+    const sideInput=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0);
+    const inputLength=Math.hypot(forwardInput,sideInput)||1;
+    const targetForward=forwardInput/inputLength;
+    const targetSide=sideInput/inputLength;
+    const acceleration=Math.min(1,dt*8);
+    walkState.forward=THREE.MathUtils.lerp(walkState.forward,targetForward,acceleration);
+    walkState.side=THREE.MathUtils.lerp(walkState.side,targetSide,acceleration);
+
+    const walkSpeed=4.4; // velocidade aproximada de caminhada humana
+    firstPerson.getDirection(walkForward);
+    walkForward.y=0; walkForward.normalize();
+    walkRight.set(-walkForward.z,0,walkForward.x);
+    walkDelta.copy(walkForward).multiplyScalar(walkState.forward*walkSpeed*dt)
+      .addScaledVector(walkRight,walkState.side*walkSpeed*dt);
+
+    // Evita atravessar fachadas e objetos sólidos usando uma verificação curta à frente.
+    const movingDistance=walkDelta.length();
+    if(movingDistance>0.0001){
+      walkDirection.copy(walkDelta).normalize();
+      walkOrigin.set(camera.position.x,0.9,camera.position.z);
+      walkRaycaster.set(walkOrigin,walkDirection);
+      walkRaycaster.far=movingDistance+0.48;
+      const obstacles=scene.children.filter(o=>o.isMesh && o.visible && o.geometry && o.geometry.type!=='PlaneGeometry');
+      const hits=walkRaycaster.intersectObjects(obstacles,false);
+      if(!hits.length || hits[0].distance>movingDistance+0.15){
+        camera.position.add(walkDelta);
+      }
+    }
+
+    const moving=Math.min(1,Math.hypot(walkState.forward,walkState.side));
+    walkState.travel+=moving*dt*walkSpeed;
+    const bobTarget=moving>0.05 ? Math.sin(walkState.travel*2.15)*0.025 : 0;
+    walkState.bob=THREE.MathUtils.lerp(walkState.bob,bobTarget,Math.min(1,dt*9));
+    camera.position.y=1.68+walkState.bob;
+    camera.position.x=THREE.MathUtils.clamp(camera.position.x,-100,100);
+    camera.position.z=THREE.MathUtils.clamp(camera.position.z,-100,100);
+
+    // Confirmação automática ao entrar na área de chegada da escola.
+    const distanciaEscola = Math.hypot(camera.position.x, camera.position.z - 13);
+    if (distanciaEscola < 7 && !chegadaAutomaticaRegistrada) {
+      chegadaAutomaticaRegistrada = true;
+      registrarChegada('automatica');
+    }
+
+    // O radar avisa quando o personagem se aproxima de uma área sinalizada.
+    const zonasRadar = [
+      { x: -48, z: 0, raio: 15, nome: 'trecho de risco alto (simulado)' },
+      { x: 43, z: 0, raio: 14, nome: 'trecho de atenção (simulado)' },
+      { x: 0, z: -48, raio: 15, nome: 'trecho de atenção (simulado)' }
+    ];
+    const zonaProxima = zonasRadar.find(z => Math.hypot(camera.position.x - z.x, camera.position.z - z.z) < z.raio);
+    if (zonaProxima && ultimoAvisoRadar !== zonaProxima.nome) {
+      ultimoAvisoRadar = zonaProxima.nome;
+      const panel = document.getElementById('painelRota');
+      panel.style.display = 'block';
+      panel.innerHTML = '<b style="color:#b3261e">⚠ Radar ROTA VIVA</b><br>Atenção: você está próximo de um ' + zonaProxima.nome + '.<br><small>Área ilustrativa para demonstração, não é um alerta real.</small>';
+    } else if (!zonaProxima) {
+      ultimoAvisoRadar = '';
+    }
+  }
+  for(const c of loadedCars){
+    c.obj.position.x+=c.speed;
+    if(c.obj.position.x>105)c.obj.position.x=-105;
+  }
+
+  // O brilho aumenta conforme a câmera do estudante se aproxima no modo Caminhar.
+  for(const led of smartSidewalkLights){
+    let targetIntensity = smartLightsEnabled ? 0.16 : 0.025;
+    if(smartLightsEnabled && mode === 'andar'){
+      const distance = Math.hypot(
+        camera.position.x - led.position.x,
+        camera.position.z - led.position.z
+      );
+      const proximity = THREE.MathUtils.clamp(1 - distance / 22, 0, 1);
+      targetIntensity = 0.16 + proximity * 2.4;
+    }
+    led.material.emissiveIntensity = THREE.MathUtils.lerp(
+      led.material.emissiveIntensity,
+      targetIntensity,
+      Math.min(1, dt * 5)
+    );
+  }
+
+  if(mode==='aerea') orbit.update();
+  renderer.render(scene,camera);
+}
+animate();
+
+window.addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.35));
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
